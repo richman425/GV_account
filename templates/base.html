@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %}</title>
+  <link rel="icon" href="/favicon.ico" type="image/x-icon">
+  <link rel="icon" href="/static/favicon.png" type="image/png" sizes="512x512">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/app.css?v={{ static_v }}">
+</head>
+<body>
+  <div class="wrap">
+    <nav class="nav">
+      <a href="/" class="{{ 'on' if page == 'accounts' else '' }}">GV accounts</a>
+      <a href="/clients" class="{{ 'on' if page == 'clients' else '' }}">Clients</a>
+      <a href="/candidates" class="{{ 'on' if page == 'candidates' else '' }}">Candidates</a>
+    </nav>
+    <header>
+      <div>
+        <h1>{% block heading %}{% endblock %}</h1>
+        <div class="sub">Signed in as <b>{{ user }}</b>. {% block hint %}{% endblock %}</div>
+      </div>
+      <div class="totals">
+        <div>
+          <div class="sub">{% block count_label %}{% endblock %}</div>
+          <div class="big" id="count">—</div>
+        </div>
+        <button class="btn" id="toggle-add" type="button">{% block add_label %}{% endblock %}</button>
+        <form method="post" action="/logout" style="margin:0">
+          <button class="btn" type="submit">Log out</button>
+        </form>
+      </div>
+    </header>
+
+    {% block form %}{% endblock %}
+
+    <div class="meta">
+      <div><span class="dot" id="status-dot"></span><span id="status">Loading…</span></div>
+      <input class="search" id="search" type="search" placeholder="{% block search_hint %}Filter{% endblock %}">
+      <div class="toast" id="toast"></div>
+    </div>
+
+    <div id="table"></div>
+  </div>
+
+  <div class="modal-backdrop" id="detail-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title" id="detail-title"></div>
+          <div class="sub" id="detail-sub"></div>
+        </div>
+        <button class="btn tiny" type="button" id="detail-close" data-close>Close</button>
+      </div>
+      <div class="modal-body" id="detail-body"></div>
+      <div class="modal-foot">
+        <span></span>
+        <button class="btn" type="button" id="detail-edit">Edit</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/common.js?v={{ static_v }}"></script>
+  <script>
+    Detail.init();
+{% block script %}{% endblock %}
+  </script>
+</body>
+</html>

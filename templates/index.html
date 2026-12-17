@@ -1,0 +1,306 @@
+{% extends "base.html" %}
+{% block title %}GV account management{% endblock %}
+{% block heading %}GV account management{% endblock %}
+{% block hint %}Passwords and seeds stay hidden. Click any value to copy it.{% endblock %}
+{% block count_label %}Accounts{% endblock %}
+{% block add_label %}Add account{% endblock %}
+{% block search_hint %}Filter by email, phone, DOC or job{% endblock %}
+
+{% block form %}
+    <form class="add" id="add-form" autocomplete="off">
+      <div class="grp">
+        <div class="grp-label">Account</div>
+        <div class="fields">
+          <input name="email" placeholder="Email" autocomplete="off">
+          <input name="password" type="password" placeholder="Password" autocomplete="new-password">
+          <input name="seed" type="password" placeholder="Seed" autocomplete="off">
+          <input name="phone" placeholder="Phone number" autocomplete="off">
+          <label class="date-field" title="DOC: date of creation"><span>DOC</span><input name="doc" type="datetime-local" step="60"></label>
+        </div>
+      </div>
+      <div class="grp job">
+        <div class="grp-label">Job</div>
+        <div class="fields">
+          <input name="job_info" placeholder="Job info" autocomplete="off">
+          <input name="job_name" placeholder="Job name" autocomplete="off">
+          <input name="job_city" placeholder="Job city" autocomplete="off">
+          <input name="job_link" placeholder="Job link (https://…)" autocomplete="off">
+        </div>
+      </div>
+      <div class="form-foot">
+        <div class="form-title" id="form-title">New account</div>
+        <div class="form-buttons">
+          <button class="btn" type="button" id="form-cancel">Cancel</button>
+          <button class="btn ok" type="submit">Save</button>
+        </div>
+      </div>
+    </form>
+{% endblock %}
+
+{% block script %}
+    // Table columns. Job details are kept per row but shown in the pop-up, not as table columns.
+    const COLUMNS = [
+      { key: "email", label: "Email" },
+      { key: "password", label: "Password", secret: true },
+      { key: "seed", label: "Seed", secret: true },
+      { key: "phone", label: "Phone number" },
+      { key: "doc", label: "DOC", title: "Date of creation" },
+    ];
+    const JOB_FIELDS = [
+      { key: "job_info", label: "Info" },
+      { key: "job_name", label: "Name" },
+      { key: "job_city", label: "City" },
+      { key: "job_link", label: "Link", link: true },
+    ];
+    // px widths for the fixed columns; Email takes whatever is left.
+    const COL_WIDTH = { password: 104, seed: 104, phone: 136, doc: 152 };
+    const FORM_FIELDS = [...COLUMNS, ...JOB_FIELDS].map((c) => c.key);
+    let rows = [];
+    let clientRows = [];     // only used to warn before deleting a GV account that clients use
+    let candidateRows = [];  // ... or that candidates use
+    let editingId = null;
+    // DOC sort: "desc" (newest first), "asc" (oldest first) or "" (saved order). Remembered in this browser.
+    let docSort = localStorage.getItem("gv.docSort") || "";
+    const SORT_NEXT = { "": "desc", desc: "asc", asc: "" };
+    const SORT_ARROW = { "": "↕", desc: "▼", asc: "▲" };
+    const SORT_HINT = {
+      "": "Click to sort newest first", desc: "Newest first (click for oldest first)",
+      asc: "Oldest first (click to clear sorting)",
+    };
+
+    // Job status: click cycles ○ (not set yet) → ✓ → ✗ → ○.
+    const JOB_STATUS = {
+      unset: { mark: "○", cls: "unset", text: "Not set yet" },
+      yes: { mark: "✓", cls: "on", text: "Yes" },
+      no: { mark: "✗", cls: "off", text: "No" },
+    };
+    const JOB_STATUS_NEXT = { unset: "yes", yes: "no", no: "unset" };
+    const jobStatusOf = (row) => (JOB_STATUS[row.job_status] ? row.job_status : "unset");
+
+    function jobStatusCell(row) {
+      const value = jobStatusOf(row), next = JOB_STATUS_NEXT[value];
+      const s = JOB_STATUS[value];
+      return `<button class="status ${s.cls}" type="button" data-action="job-status" data-id="${esc(row.id)}"
+        title="Job status: ${s.text} (click for ${JOB_STATUS[next].text.toLowerCase()})"
+        aria-label="Job status: ${s.text}">${s.mark}</button>`;
+    }
+
+    const hasJob = (row) => JOB_FIELDS.some((f) => (row[f.key] || "").trim());
+    const rowLabel = (row) => row.email || row.phone || "this account";
+
+    function sortByDoc(list) {
+      if (!docSort) return list;
+      const dir = docSort === "asc" ? 1 : -1;
+      return [...list].sort((a, b) => {
+        if (!a.doc || !b.doc) return (a.doc ? 0 : 1) - (b.doc ? 0 : 1); // no DOC goes last
+        return a.doc < b.doc ? -dir : a.doc > b.doc ? dir : 0;
+      });
+    }
+
+    function headerCell(c) {
+      if (c.key === "doc") {
+        return `<th class="sortable${docSort ? " sorted" : ""}" data-sort="doc"
+          title="Date of creation. ${SORT_HINT[docSort]}">${c.label}<span class="arrow">${SORT_ARROW[docSort]}</span></th>`;
+      }
+      return `<th${c.title ? ` title="${c.title}"` : ""}>${c.label}</th>`;
+    }
+
+    function jobCell(row) {
+      return hasJob(row)
+        ? `<button class="btn tiny job-btn" type="button" data-action="job" data-id="${esc(row.id)}">See content</button>`
+        : `<span class="no-content">No content</span>`;
+    }
+
+    function render() {
+      const query = document.getElementById("search").value.trim().toLowerCase();
+      const visible = sortByDoc(query
+        ? rows.filter((row) => [row.email, row.phone, row.doc, row.job_info, row.job_name, row.job_city, row.job_link]
+            .join(" ").toLowerCase().includes(query))
+        : rows);
+      document.getElementById("count").textContent = rows.length;
+      const target = document.getElementById("table");
+      if (!rows.length) {
+        target.innerHTML = `<div class="empty">No accounts yet. Use “Add account” to save one.</div>`;
+        return;
+      }
+      if (!visible.length) {
+        target.innerHTML = `<div class="empty">No account matches that filter.</div>`;
+        return;
+      }
+      target.innerHTML = `<div class="card"><table>
+        <colgroup>
+          <col style="width:38px">
+          ${COLUMNS.map((c) => `<col${COL_WIDTH[c.key] ? ` style="width:${COL_WIDTH[c.key]}px"` : ""}>`).join("")}
+          <col style="width:124px"><col style="width:108px"><col style="width:66px"><col style="width:134px">
+        </colgroup>
+        <thead><tr>
+          <th>#</th>
+          ${COLUMNS.map(headerCell).join("")}
+          <th class="center-col">Job</th><th class="center-col" title="Job status: ✓ yes, ✗ no, ○ not set yet">Job status</th>
+          <th class="center-col" title="GV account status: ✓ active, ✗ inactive">Status</th><th></th>
+        </tr></thead>
+        <tbody>${visible.map((row) => `<tr class="${row.active ? "" : "inactive"}">
+          <td class="num">${rows.indexOf(row) + 1}</td>
+          ${COLUMNS.map((c) => `<td>${copyCell(row, c.key, { secret: c.secret, label: c.label.toLowerCase() })}</td>`).join("")}
+          <td class="center-col">${jobCell(row)}</td>
+          <td class="center-col">${jobStatusCell(row)}</td>
+          <td class="center-col"><button class="status ${row.active ? "on" : "off"}" type="button"
+            data-action="status" data-id="${esc(row.id)}"
+            title="${row.active ? "Active (click to set inactive)" : "Inactive (click to set active)"}"
+            aria-label="${row.active ? "Active" : "Inactive"}">${row.active ? "✓" : "✗"}</button></td>
+          <td class="end"><button class="btn tiny" type="button" data-action="edit"
+            data-id="${esc(row.id)}" title="Edit this row">Edit</button><button class="btn tiny danger" type="button" data-action="delete"
+            data-id="${esc(row.id)}" title="Delete this row">Delete</button></td>
+        </tr>`).join("")}</tbody>
+      </table></div>`;
+    }
+
+    function jobDetail(row) {
+      return {
+        rowId: row.id,
+        title: "Job",
+        sub: rowLabel(row),
+        editLabel: "Edit job",
+        fields: JOB_FIELDS.map((f) => ({ key: f.key, label: f.label, value: row[f.key] || "", link: f.link })),
+        onEdit: () => openForm(rows.find((r) => r.id === row.id) || row),
+      };
+    }
+
+    // ---- Data from the server -------------------------------------------------------
+    function applyAccounts(list) {
+      checkOpenRows(rows, list, {
+        editingId, closeForm, what: "row",
+        refreshDetail: (row) => Detail.paint(jobDetail(row)),
+      });
+      rows = list;
+      render();
+    }
+
+    async function load() {
+      try {
+        const res = await api("/api/accounts");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        applyAccounts((await res.json()).accounts || []);
+      } catch (err) {
+        setStatus("bad", "Could not load accounts: " + err.message);
+      }
+    }
+
+    // ---- Table clicks ---------------------------------------------------------------
+    document.getElementById("table").addEventListener("click", async (event) => {
+      if (event.target.closest("th[data-sort='doc']")) {
+        docSort = SORT_NEXT[docSort];
+        localStorage.setItem("gv.docSort", docSort);
+        render();
+        return;
+      }
+      const button = event.target.closest("button[data-action]");
+      if (!button) return;
+      const row = rows.find((r) => r.id === button.dataset.id);
+      if (!row) return;
+      const action = button.dataset.action;
+      if (action === "copy") {
+        copyFrom(button, row[button.dataset.field] || "");
+      } else if (action === "job") {
+        Detail.open(jobDetail(row));
+      } else if (action === "status") {
+        button.disabled = true;
+        const res = await sendJSON("/api/accounts/" + encodeURIComponent(row.id) + "/status", "PATCH", { active: !row.active });
+        if (res.ok) {
+          row.active = (await res.json()).active;
+          render();
+        } else {
+          button.disabled = false;
+          toast("Status change failed", "bad");
+        }
+      } else if (action === "job-status") {
+        button.disabled = true;
+        const res = await sendJSON("/api/accounts/" + encodeURIComponent(row.id) + "/job_status", "PATCH",
+          { job_status: JOB_STATUS_NEXT[jobStatusOf(row)] });
+        if (res.ok) {
+          row.job_status = (await res.json()).job_status;
+          render();
+        } else {
+          button.disabled = false;
+          toast("Job status change failed", "bad");
+        }
+      } else if (action === "edit") {
+        openForm(row);
+      } else if (action === "delete") {
+        const linkedClients = clientRows.filter((c) => c.manager_gv === row.id).length;
+        const linkedCandidates = candidateRows.filter((c) => (c.gv || "").split(",").includes(row.id)).length;
+        let note = "";
+        if (linkedClients) note += `\n\n${linkedClients} client${linkedClients === 1 ? " uses" : "s use"} this GV account as manager GV. Their GV will be cleared (manager name is kept).`;
+        if (linkedCandidates) note += `\n\n${linkedCandidates} candidate${linkedCandidates === 1 ? " lists" : "s list"} this GV account. It will be removed from their GV accounts.`;
+        if (!confirm(`Delete the row for ${rowLabel(row)}?${note}`)) return;
+        const res = await api("/api/accounts/" + encodeURIComponent(row.id), { method: "DELETE" });
+        if (res.ok) {
+          if (editingId === row.id) closeForm();
+          toast("Deleted", "ok");
+          load();
+        } else { toast("Delete failed", "bad"); }
+      }
+    });
+
+    // ---- Add / edit form ------------------------------------------------------------
+    const form = document.getElementById("add-form");
+
+    // DOC is stored as "YYYY-MM-DD HH:MM"; the picker uses "YYYY-MM-DDTHH:MM".
+    function nowMinute() {
+      const d = new Date();
+      const p = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+    const docToPicker = (doc) => (doc ? doc.trim().replace(" ", "T").slice(0, 16) : "");
+
+    function openForm(row) {
+      editingId = row ? row.id : null;
+      form.reset();
+      if (row) {
+        FORM_FIELDS.forEach((key) => { if (key !== "doc") form.elements[key].value = row[key] || ""; });
+        form.elements.doc.value = docToPicker(row.doc);
+      } else {
+        form.elements.doc.value = nowMinute();
+      }
+      document.getElementById("form-title").textContent = row ? `Editing ${rowLabel(row)}` : "New account";
+      form.classList.add("open");
+      form.classList.toggle("editing", Boolean(row));
+      form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      (row ? form.elements.job_info : form.elements.email).focus({ preventScroll: true });
+    }
+
+    function closeForm() {
+      editingId = null;
+      form.reset();
+      form.classList.remove("open", "editing");
+    }
+
+    document.getElementById("toggle-add").addEventListener("click", () => {
+      if (form.classList.contains("open") && !editingId) closeForm(); else openForm(null);
+    });
+    document.getElementById("form-cancel").addEventListener("click", closeForm);
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const body = Object.fromEntries(new FormData(form).entries());
+      const res = editingId
+        ? await sendJSON("/api/accounts/" + encodeURIComponent(editingId), "PUT", body)
+        : await sendJSON("/api/accounts", "POST", body);
+      if (!res.ok) {
+        toast(await errorMessage(res, "Save failed"), "bad");
+        return;
+      }
+      const wasEditing = Boolean(editingId);
+      if (wasEditing) closeForm(); else { form.reset(); form.elements.doc.value = nowMinute(); }
+      toast(wasEditing ? "Updated" : "Saved", "ok");
+      load();
+    });
+
+    document.getElementById("search").addEventListener("input", render);
+    load();
+    connectLive((snapshot) => {
+      clientRows = snapshot.clients || [];
+      candidateRows = snapshot.candidates || [];
+      applyAccounts(snapshot.accounts || []);
+    });
+{% endblock %}

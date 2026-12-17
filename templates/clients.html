@@ -1,0 +1,282 @@
+{% extends "base.html" %}
+{% block title %}Client management{% endblock %}
+{% block heading %}Client management{% endblock %}
+{% block hint %}Click any value to copy it.{% endblock %}
+{% block count_label %}Clients{% endblock %}
+{% block add_label %}Add client{% endblock %}
+{% block search_hint %}Filter by client, status, Telegram, info or manager{% endblock %}
+
+{% block form %}
+    <form class="add" id="add-form" autocomplete="off">
+      <div class="grp">
+        <div class="grp-label">Client</div>
+        <div class="fields four">
+          <input name="first_name" placeholder="First name" autocomplete="off">
+          <input name="last_name" placeholder="Last name" autocomplete="off">
+          <label class="date-field birthday" title="Birthday"><span>Birthday</span><input name="birthday" type="date"></label>
+          <label class="date-field status-field" title="Client status"><span>Status</span>
+            <select name="status">
+              <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+            </select>
+          </label>
+        </div>
+        <div class="fields three">
+          <input name="location" placeholder="Location" autocomplete="off">
+          <input name="phone" placeholder="Phone number" autocomplete="off">
+          <input name="telegram" placeholder="Telegram (e.g. @username)" autocomplete="off">
+        </div>
+        <textarea name="info" rows="3" placeholder="Info"></textarea>
+      </div>
+      <div class="grp manager">
+        <div class="grp-label">Manager</div>
+        <div class="fields">
+          <select name="manager_gv" id="manager-gv" title="The manager's GV account (from the GV accounts page)"></select>
+          <input name="manager_name" placeholder="Manager name" autocomplete="off">
+        </div>
+      </div>
+      <div class="form-foot">
+        <div class="form-title" id="form-title">New client</div>
+        <div class="form-buttons">
+          <button class="btn" type="button" id="form-cancel">Cancel</button>
+          <button class="btn ok" type="submit">Save</button>
+        </div>
+      </div>
+    </form>
+{% endblock %}
+
+{% block script %}
+    const CLIENT_COLS = [
+      { key: "first_name", label: "First name" },
+      { key: "last_name", label: "Last name" },
+      { key: "birthday", label: "Birthday" },
+      { key: "location", label: "Location" },
+      { key: "phone", label: "Phone number" },
+      { key: "telegram", label: "Telegram" },
+    ];
+    const FORM_FIELDS = ["first_name", "last_name", "birthday", "location", "phone", "telegram", "info", "status",
+      "manager_gv", "manager_name"];
+    const STATUSES = ["low", "medium", "high"];
+    const STATUS_LABEL = { low: "Low", medium: "Medium", high: "High" };
+    let rows = [];      // clients
+    let accounts = [];  // GV accounts, for the manager GV column and dropdown
+    let editingId = null;
+
+    const fullName = (row) => [row.first_name, row.last_name].filter(Boolean).join(" ");
+    const rowLabel = (row) => fullName(row) || row.telegram || row.phone || "this client";
+    const gvAccount = (id) => accounts.find((a) => a.id === id);
+
+    function gvCell(row) {
+      if (!row.manager_gv) return `<div class="cell"><span class="val none">—</span></div>`;
+      const acct = gvAccount(row.manager_gv);
+      if (!acct) return `<div class="cell"><span class="gv-missing">GV account deleted</span></div>`;
+      const hint = `${acct.email}${acct.phone ? " · " + acct.phone : ""} (click to copy email)`;
+      return `<div class="cell"><button class="val" type="button" data-action="copy-gv" data-id="${esc(row.id)}"
+        title="${esc(hint)}">${esc(acct.email || acct.phone || "(no email)")}</button></div>`;
+    }
+
+    function infoCell(row) {
+      return (row.info || "").trim()
+        ? `<button class="btn tiny job-btn" type="button" data-action="info" data-id="${esc(row.id)}">See info</button>`
+        : `<span class="no-content">No info</span>`;
+    }
+
+    function statusCell(row) {
+      const status = STATUSES.includes(row.status) ? row.status : "low";
+      const next = STATUSES[(STATUSES.indexOf(status) + 1) % STATUSES.length];
+      return `<button class="level ${status}" type="button" data-action="status" data-id="${esc(row.id)}"
+        title="Status: ${STATUS_LABEL[status]} (click to change to ${STATUS_LABEL[next]})">${STATUS_LABEL[status]}</button>`;
+    }
+
+    function render() {
+      const query = document.getElementById("search").value.trim().toLowerCase();
+      const visible = query
+        ? rows.filter((row) => {
+            const acct = gvAccount(row.manager_gv) || {};
+            return [fullName(row), row.birthday, row.status, row.location, row.phone, row.telegram, row.info,
+                    row.manager_name, acct.email, acct.phone]
+              .join(" ").toLowerCase().includes(query);
+          })
+        : rows;
+      document.getElementById("count").textContent = rows.length;
+      const target = document.getElementById("table");
+      if (!rows.length) {
+        target.innerHTML = `<div class="empty">No clients yet. Use “Add client” to save one.</div>`;
+        return;
+      }
+      if (!visible.length) {
+        target.innerHTML = `<div class="empty">No client matches that filter.</div>`;
+        return;
+      }
+      target.innerHTML = `<div class="card"><table class="clients-table">
+        <colgroup>
+          <col style="width:38px">
+          <col><col><col style="width:112px"><col style="width:140px"><col style="width:136px"><col style="width:140px">
+          <col style="width:100px"><col style="width:92px">
+          <col><col style="width:130px">
+          <col style="width:134px">
+        </colgroup>
+        <thead>
+          <tr>
+            <th rowspan="2">#</th>
+            <th class="group" colspan="${CLIENT_COLS.length + 2}">Client</th>
+            <th class="group manager sep" colspan="2">Manager</th>
+            <th rowspan="2"></th>
+          </tr>
+          <tr>
+            ${CLIENT_COLS.map((c) => `<th>${c.label}</th>`).join("")}<th class="center-col">Info</th><th class="center-col">Status</th>
+            <th class="sep">GV</th><th>Name</th>
+          </tr>
+        </thead>
+        <tbody>${visible.map((row) => `<tr>
+          <td class="num">${rows.indexOf(row) + 1}</td>
+          ${CLIENT_COLS.map((c) => `<td>${copyCell(row, c.key, { label: c.label.toLowerCase() })}</td>`).join("")}
+          <td class="center-col">${infoCell(row)}</td>
+          <td class="center-col">${statusCell(row)}</td>
+          <td class="sep">${gvCell(row)}</td>
+          <td>${copyCell(row, "manager_name", { label: "manager name" })}</td>
+          <td class="end"><button class="btn tiny" type="button" data-action="edit"
+            data-id="${esc(row.id)}" title="Edit this client">Edit</button><button class="btn tiny danger" type="button" data-action="delete"
+            data-id="${esc(row.id)}" title="Delete this client">Delete</button></td>
+        </tr>`).join("")}</tbody>
+      </table></div>`;
+    }
+
+    function infoDetail(row) {
+      return {
+        rowId: row.id,
+        title: "Client info",
+        sub: rowLabel(row),
+        editLabel: "Edit client",
+        fields: [{ key: "info", label: "Info", value: row.info || "" }],
+        onEdit: () => openForm(rows.find((r) => r.id === row.id) || row),
+      };
+    }
+
+    // ---- Manager GV dropdown (choices come from the GV accounts page) ---------------
+    const gvSelect = document.getElementById("manager-gv");
+
+    function refreshGvOptions() {
+      const keep = gvSelect.value;
+      const sorted = [...accounts].sort((a, b) => (a.email || "").localeCompare(b.email || ""));
+      gvSelect.innerHTML = `<option value="">— No GV account —</option>` + sorted.map((a) =>
+        `<option value="${esc(a.id)}">${esc(a.email || "(no email)")}${a.phone ? " — " + esc(a.phone) : ""}${a.active ? "" : " (inactive)"}</option>`
+      ).join("");
+      gvSelect.value = accounts.some((a) => a.id === keep) ? keep : "";
+    }
+
+    // ---- Data from the server -------------------------------------------------------
+    function applyClients(list) {
+      checkOpenRows(rows, list, {
+        editingId, closeForm, what: "client",
+        refreshDetail: (row) => Detail.paint(infoDetail(row)),
+      });
+      rows = list;
+      render();
+    }
+
+    function applyAccounts(list) {
+      accounts = list;
+      refreshGvOptions();
+    }
+
+    async function load() {
+      try {
+        const [c, a] = await Promise.all([api("/api/clients"), api("/api/accounts")]);
+        if (!c.ok || !a.ok) throw new Error("HTTP " + (c.ok ? a.status : c.status));
+        applyAccounts((await a.json()).accounts || []);
+        applyClients((await c.json()).clients || []);
+      } catch (err) {
+        setStatus("bad", "Could not load clients: " + err.message);
+      }
+    }
+
+    // ---- Table clicks ---------------------------------------------------------------
+    document.getElementById("table").addEventListener("click", async (event) => {
+      const button = event.target.closest("button[data-action]");
+      if (!button) return;
+      const row = rows.find((r) => r.id === button.dataset.id);
+      if (!row) return;
+      const action = button.dataset.action;
+      if (action === "copy") {
+        copyFrom(button, row[button.dataset.field] || "");
+      } else if (action === "copy-gv") {
+        const acct = gvAccount(row.manager_gv);
+        if (acct) copyFrom(button, acct.email || acct.phone || "");
+      } else if (action === "status") {
+        const current = STATUSES.includes(row.status) ? row.status : "low";
+        const next = STATUSES[(STATUSES.indexOf(current) + 1) % STATUSES.length];
+        button.disabled = true;
+        const res = await sendJSON("/api/clients/" + encodeURIComponent(row.id) + "/status", "PATCH", { status: next });
+        if (res.ok) {
+          row.status = (await res.json()).status;
+          render();
+        } else {
+          button.disabled = false;
+          toast(await errorMessage(res, "Status change failed"), "bad");
+        }
+      } else if (action === "info") {
+        Detail.open(infoDetail(row));
+      } else if (action === "edit") {
+        openForm(row);
+      } else if (action === "delete") {
+        if (!confirm(`Delete the client ${rowLabel(row)}?`)) return;
+        const res = await api("/api/clients/" + encodeURIComponent(row.id), { method: "DELETE" });
+        if (res.ok) {
+          if (editingId === row.id) closeForm();
+          toast("Deleted", "ok");
+          load();
+        } else { toast("Delete failed", "bad"); }
+      }
+    });
+
+    // ---- Add / edit form ------------------------------------------------------------
+    const form = document.getElementById("add-form");
+
+    function openForm(row) {
+      editingId = row ? row.id : null;
+      form.reset();
+      refreshGvOptions();
+      if (row) FORM_FIELDS.forEach((key) => { form.elements[key].value = row[key] || ""; });
+      if (!STATUSES.includes(form.elements.status.value)) form.elements.status.value = "low";
+      if (row && row.manager_gv && !gvAccount(row.manager_gv)) form.elements.manager_gv.value = "";
+      document.getElementById("form-title").textContent = row ? `Editing ${rowLabel(row)}` : "New client";
+      form.classList.add("open");
+      form.classList.toggle("editing", Boolean(row));
+      form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      form.elements.first_name.focus({ preventScroll: true });
+    }
+
+    function closeForm() {
+      editingId = null;
+      form.reset();
+      form.classList.remove("open", "editing");
+    }
+
+    document.getElementById("toggle-add").addEventListener("click", () => {
+      if (form.classList.contains("open") && !editingId) closeForm(); else openForm(null);
+    });
+    document.getElementById("form-cancel").addEventListener("click", closeForm);
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const body = Object.fromEntries(new FormData(form).entries());
+      const res = editingId
+        ? await sendJSON("/api/clients/" + encodeURIComponent(editingId), "PUT", body)
+        : await sendJSON("/api/clients", "POST", body);
+      if (!res.ok) {
+        toast(await errorMessage(res, "Save failed"), "bad");
+        return;
+      }
+      const wasEditing = Boolean(editingId);
+      if (wasEditing) closeForm(); else form.reset();
+      toast(wasEditing ? "Updated" : "Saved", "ok");
+      load();
+    });
+
+    document.getElementById("search").addEventListener("input", render);
+    load();
+    connectLive((snapshot) => {
+      applyAccounts(snapshot.accounts || []);
+      applyClients(snapshot.clients || []);
+    });
+{% endblock %}

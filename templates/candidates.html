@@ -1,0 +1,295 @@
+{% extends "base.html" %}
+{% block title %}Candidates{% endblock %}
+{% block heading %}Candidates{% endblock %}
+{% block hint %}One row per phone number, listing every GV account that contacted it. Green rows: the number is also a client's phone number. Click a value to copy it.{% endblock %}
+{% block count_label %}Candidates{% endblock %}
+{% block add_label %}Add candidate{% endblock %}
+{% block search_hint %}Filter by phone, GV account, channel or availability{% endblock %}
+
+{% block form %}
+    <form class="add" id="add-form" autocomplete="off">
+      <div class="grp">
+        <div class="grp-label">Candidate</div>
+        <div class="fields cand">
+          <input name="phone" placeholder="Candidate phone number" autocomplete="off">
+          <div class="channel-picks" title="Contact channel: pick one, two or all three">
+            <span class="pick-label">Contact</span>
+            <label><input type="checkbox" name="ch" value="text"> Text</label>
+            <label><input type="checkbox" name="ch" value="voicemail"> Voicemail</label>
+            <label><input type="checkbox" name="ch" value="call"> Call</label>
+          </div>
+          <label class="date-field avail-field" title="Availability"><span>Availability</span>
+            <select name="availability">
+              <option value="not_available">Not available</option>
+              <option value="unknown">Unknown</option>
+              <option value="available">Available</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="grp-label">GV accounts <span class="grp-note">tick every account that contacted this number</span></div>
+        <div class="gv-picks" id="cand-gv"></div>
+      </div>
+      <div class="form-foot">
+        <div class="form-title" id="form-title">New candidate</div>
+        <div class="form-buttons">
+          <button class="btn" type="button" id="form-cancel">Cancel</button>
+          <button class="btn ok" type="submit">Save</button>
+        </div>
+      </div>
+    </form>
+{% endblock %}
+
+{% block script %}
+    const CHANNELS = [
+      { key: "text", label: "Text" },
+      { key: "voicemail", label: "Voicemail" },
+      { key: "call", label: "Call" },
+    ];
+    const AVAILABILITY = ["not_available", "unknown", "available"]; // click order
+    const AVAIL_LABEL = { not_available: "Not available", unknown: "Unknown", available: "Available" };
+    let rows = [];        // candidates
+    let accounts = [];    // GV accounts, for the GV column and dropdown
+    let clientRows = [];  // clients, to spot candidates whose phone is a client's phone
+    let clientPhones = new Map(); // phone key -> client name
+    let editingId = null;
+
+    const gvAccount = (id) => accounts.find((a) => a.id === id);
+    const gvIds = (row) => (row.gv || "").split(",").filter(Boolean);
+    const channelsOf = (row) => (row.channels || "").split(",").filter(Boolean);
+    const rowLabel = (row) => row.phone || (gvAccount(gvIds(row)[0]) || {}).email || "this candidate";
+
+    // Phone numbers match when their digits match, ignoring formatting and a leading country code
+    // ("(941) 479-1938" = "941-479-1938" = "+1 941 479 1938").
+    function phoneKey(phone) {
+      const digits = String(phone || "").replace(/\D/g, "");
+      if (digits.length >= 10) return digits.slice(-10);
+      return digits.length >= 7 ? digits : "";
+    }
+
+    function indexClientPhones() {
+      clientPhones = new Map();
+      for (const c of clientRows) {
+        const key = phoneKey(c.phone);
+        if (key && !clientPhones.has(key)) {
+          clientPhones.set(key, [c.first_name, c.last_name].filter(Boolean).join(" ") || "a client");
+        }
+      }
+    }
+    const matchedClient = (row) => clientPhones.get(phoneKey(row.phone)) || "";
+
+    // Every GV account that contacted this number, one per line; click one to copy its email.
+    function gvCell(row) {
+      const ids = gvIds(row);
+      if (!ids.length) return `<div class="cell"><span class="val none">—</span></div>`;
+      return `<div class="gv-list">${ids.map((id) => {
+        const acct = gvAccount(id);
+        if (!acct) return `<div class="cell"><span class="gv-missing">GV account deleted</span></div>`;
+        const hint = `${acct.email}${acct.phone ? " · " + acct.phone : ""} (click to copy email)`;
+        return `<div class="cell"><button class="val" type="button" data-action="copy-gv" data-id="${esc(row.id)}"
+          data-gv="${esc(id)}" title="${esc(hint)}">${esc(acct.email || acct.phone || "(no email)")}</button></div>`;
+      }).join("")}</div>`;
+    }
+
+    function channelCell(row) {
+      const on = channelsOf(row);
+      return `<div class="chips">${CHANNELS.map((c) => {
+        const active = on.includes(c.key);
+        return `<button class="chip${active ? " on" : ""}" type="button" data-action="channel" data-ch="${c.key}"
+          data-id="${esc(row.id)}" title="${c.label}: ${active ? "yes (click to remove)" : "no (click to add)"}">${c.label}</button>`;
+      }).join("")}</div>`;
+    }
+
+    function availCell(row) {
+      const value = AVAILABILITY.includes(row.availability) ? row.availability : "unknown";
+      const next = AVAILABILITY[(AVAILABILITY.indexOf(value) + 1) % AVAILABILITY.length];
+      return `<button class="avail ${value}" type="button" data-action="availability" data-id="${esc(row.id)}"
+        title="${AVAIL_LABEL[value]} (click to change to ${AVAIL_LABEL[next]})">${AVAIL_LABEL[value]}</button>`;
+    }
+
+    function render() {
+      const query = document.getElementById("search").value.trim().toLowerCase();
+      const visible = query
+        ? rows.filter((row) => {
+            const accts = gvIds(row).map((id) => gvAccount(id) || {});
+            return [...accts.map((a) => a.email), ...accts.map((a) => a.phone), row.phone, row.channels, AVAIL_LABEL[row.availability], matchedClient(row)]
+              .join(" ").toLowerCase().includes(query);
+          })
+        : rows;
+      document.getElementById("count").textContent = rows.length;
+      const target = document.getElementById("table");
+      if (!rows.length) {
+        target.innerHTML = `<div class="empty">No candidates yet. Use “Add candidate” to save one.</div>`;
+        return;
+      }
+      if (!visible.length) {
+        target.innerHTML = `<div class="empty">No candidate matches that filter.</div>`;
+        return;
+      }
+      target.innerHTML = `<div class="card"><table>
+        <colgroup>
+          <col style="width:38px"><col style="width:180px"><col><col style="width:300px">
+          <col style="width:160px"><col style="width:134px">
+        </colgroup>
+        <thead><tr>
+          <th>#</th><th>Phone number</th><th>GV accounts</th><th>Contact channel</th>
+          <th class="center-col">Availability</th><th></th>
+        </tr></thead>
+        <tbody>${visible.map((row) => {
+          const client = matchedClient(row);
+          return `<tr class="${client ? "client-match" : ""}"${client ? ` title="${esc("Also a client: " + client)}"` : ""}>
+          <td class="num">${rows.indexOf(row) + 1}</td>
+          <td>${copyCell(row, "phone", { label: "phone number" })}</td>
+          <td>${gvCell(row)}</td>
+          <td>${channelCell(row)}</td>
+          <td class="center-col">${availCell(row)}</td>
+          <td class="end"><button class="btn tiny" type="button" data-action="edit"
+            data-id="${esc(row.id)}" title="Edit this candidate">Edit</button><button class="btn tiny danger" type="button" data-action="delete"
+            data-id="${esc(row.id)}" title="Delete this candidate">Delete</button></td>
+        </tr>`;
+        }).join("")}</tbody>
+      </table></div>`;
+    }
+
+    // ---- GV checkboxes (choices come from the GV accounts page) ---------------------
+    const gvPicks = document.getElementById("cand-gv");
+    const gvBoxes = () => [...gvPicks.querySelectorAll('input[name="gvpick"]')];
+    const checkedGv = () => gvBoxes().filter((b) => b.checked).map((b) => b.value);
+
+    function refreshGvOptions(checked = checkedGv()) {
+      const sorted = [...accounts].sort((a, b) => (a.email || "").localeCompare(b.email || ""));
+      gvPicks.innerHTML = sorted.length ? sorted.map((a) =>
+        `<label class="${a.active ? "" : "inactive"}" title="${esc((a.email || "(no email)") + (a.phone ? " · " + a.phone : "") + (a.active ? "" : " (inactive)"))}">
+          <input type="checkbox" name="gvpick" value="${esc(a.id)}"${checked.includes(a.id) ? " checked" : ""}>
+          <span>${esc(a.email || "(no email)")}</span></label>`
+      ).join("") : `<span class="val none">No GV accounts yet</span>`;
+    }
+
+    // ---- Data from the server -------------------------------------------------------
+    function applySnapshot({ accounts: a, clients: c, candidates: list }) {
+      if (a) { accounts = a; refreshGvOptions(); }
+      if (c) { clientRows = c; indexClientPhones(); }
+      if (list) {
+        checkOpenRows(rows, list, { editingId, closeForm, what: "candidate", refreshDetail: () => {} });
+        rows = list;
+      }
+      render();
+    }
+
+    async function load() {
+      try {
+        const [k, a, c] = await Promise.all([api("/api/candidates"), api("/api/accounts"), api("/api/clients")]);
+        for (const r of [k, a, c]) if (!r.ok) throw new Error("HTTP " + r.status);
+        applySnapshot({
+          candidates: (await k.json()).candidates || [],
+          accounts: (await a.json()).accounts || [],
+          clients: (await c.json()).clients || [],
+        });
+      } catch (err) {
+        setStatus("bad", "Could not load candidates: " + err.message);
+      }
+    }
+
+    // ---- Table clicks ---------------------------------------------------------------
+    document.getElementById("table").addEventListener("click", async (event) => {
+      const button = event.target.closest("button[data-action]");
+      if (!button) return;
+      const row = rows.find((r) => r.id === button.dataset.id);
+      if (!row) return;
+      const action = button.dataset.action;
+      const url = "/api/candidates/" + encodeURIComponent(row.id);
+      if (action === "copy") {
+        copyFrom(button, row[button.dataset.field] || "");
+      } else if (action === "copy-gv") {
+        const acct = gvAccount(button.dataset.gv);
+        if (acct) copyFrom(button, acct.email || acct.phone || "");
+      } else if (action === "channel") {
+        const on = new Set(channelsOf(row));
+        const ch = button.dataset.ch;
+        if (on.has(ch)) on.delete(ch); else on.add(ch);
+        if (!on.size) { toast("Keep at least one contact channel.", "bad"); return; }
+        const channels = CHANNELS.map((c) => c.key).filter((k) => on.has(k)).join(",");
+        button.disabled = true;
+        const res = await sendJSON(url + "/channels", "PATCH", { channels });
+        if (res.ok) { row.channels = (await res.json()).channels; render(); }
+        else { button.disabled = false; toast(await errorMessage(res, "Change failed"), "bad"); }
+      } else if (action === "availability") {
+        const current = AVAILABILITY.includes(row.availability) ? row.availability : "unknown";
+        const next = AVAILABILITY[(AVAILABILITY.indexOf(current) + 1) % AVAILABILITY.length];
+        button.disabled = true;
+        const res = await sendJSON(url + "/availability", "PATCH", { availability: next });
+        if (res.ok) { row.availability = (await res.json()).availability; render(); }
+        else { button.disabled = false; toast(await errorMessage(res, "Change failed"), "bad"); }
+      } else if (action === "edit") {
+        openForm(row);
+      } else if (action === "delete") {
+        if (!confirm(`Delete the candidate ${rowLabel(row)}?`)) return;
+        const res = await api(url, { method: "DELETE" });
+        if (res.ok) {
+          if (editingId === row.id) closeForm();
+          toast("Deleted", "ok");
+          load();
+        } else { toast("Delete failed", "bad"); }
+      }
+    });
+
+    // ---- Add / edit form ------------------------------------------------------------
+    const form = document.getElementById("add-form");
+    const channelBoxes = () => [...form.querySelectorAll('input[name="ch"]')];
+
+    function openForm(row) {
+      editingId = row ? row.id : null;
+      form.reset();
+      refreshGvOptions(row ? gvIds(row) : []);
+      const on = row ? channelsOf(row) : [];
+      channelBoxes().forEach((box) => { box.checked = on.includes(box.value); });
+      form.elements.phone.value = row ? row.phone || "" : "";
+      form.elements.availability.value = row && AVAILABILITY.includes(row.availability) ? row.availability : "unknown";
+      document.getElementById("form-title").textContent = row ? `Editing ${rowLabel(row)}` : "New candidate";
+      form.classList.add("open");
+      form.classList.toggle("editing", Boolean(row));
+      form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      form.elements.phone.focus({ preventScroll: true });
+    }
+
+    function closeForm() {
+      editingId = null;
+      form.reset();
+      form.classList.remove("open", "editing");
+    }
+
+    document.getElementById("toggle-add").addEventListener("click", () => {
+      if (form.classList.contains("open") && !editingId) closeForm(); else openForm(null);
+    });
+    document.getElementById("form-cancel").addEventListener("click", closeForm);
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const channels = channelBoxes().filter((b) => b.checked).map((b) => b.value).join(",");
+      if (!channels) { toast("Pick at least one contact channel.", "bad"); return; }
+      const body = {
+        gv: checkedGv().join(","),
+        phone: form.elements.phone.value,
+        channels,
+        availability: form.elements.availability.value,
+      };
+      const res = editingId
+        ? await sendJSON("/api/candidates/" + encodeURIComponent(editingId), "PUT", body)
+        : await sendJSON("/api/candidates", "POST", body);
+      if (!res.ok) {
+        toast(await errorMessage(res, "Save failed"), "bad");
+        return;
+      }
+      const saved = await res.json().catch(() => ({}));
+      const wasEditing = Boolean(editingId);
+      if (wasEditing) closeForm(); else { form.reset(); channelBoxes().forEach((b) => { b.checked = false; }); refreshGvOptions([]); }
+      toast(wasEditing ? "Updated" : saved.merged
+        ? `${saved.phone || "That number"} was already listed: added to that row` : "Saved", "ok");
+      load();
+    });
+
+    document.getElementById("search").addEventListener("input", render);
+    load();
+    connectLive(applySnapshot);
+{% endblock %}
